@@ -246,12 +246,11 @@ async function syncRetroAchievements() {
       u: RA_USER.trim(),
       y: RA_API_KEY.trim(),
       g: '1',
-      a: '0'
+      a: '1'
     });
 
     const data = await httpsGetJson(raUrl);
 
-    // Check if LastActivity happened within the last 10 minutes (UTC)
     const lastTimestampStr = data.LastActivity?.timestamp;
     const lastSeenMs = lastTimestampStr
       ? Date.parse(lastTimestampStr.replace(' ', 'T') + 'Z')
@@ -259,29 +258,63 @@ async function syncRetroAchievements() {
     const isRecentlyActive = (Date.now() - lastSeenMs) < 10 * 60 * 1000;
 
     if (isRecentlyActive && data.LastGame) {
+      const gameId = String(data.LastGame.ID);
       const gameTitle = data.LastGame.Title || 'RetroAchievements';
       const richMsg = data.RichPresenceMsg || `Playing ${gameTitle}`;
       const consoleName = data.LastGame.ConsoleName || 'Retro';
+
+      // Extract achievement progress for the current game
+      const gameProgress = data.Awarded?.[gameId];
+      const earned = gameProgress?.NumAwarded ?? 0;
+      const total = gameProgress?.NumPossibleAchievements ?? 0;
+      const progressTag = total > 0 ? ` [${earned}/${total}]` : '';
+      const progressLabel = total > 0 ? `${earned}/${total} Achievements` : consoleName;
+
+      // Game box art / icon URL
+      const artPath = data.LastGame.ImageBoxArt || data.LastGame.ImageIcon;
+      const largeImageUrl = artPath
+        ? `https://retroachievements.org${artPath}`
+        : undefined;
+
+      // Latest unlocked achievement badge for this game
+      let smallImageUrl;
+      let smallText;
+      const gameAchievements = data.RecentAchievements?.[gameId];
+      if (gameAchievements) {
+        const latestAch = Object.values(gameAchievements)[0];
+        if (latestAch?.BadgeName) {
+          smallImageUrl = `https://retroachievements.org{latestAch.BadgeName}.png`;
+          smallText = `Latest: ${latestAch.Title}`;
+        }
+      }
 
       if (!isRaActive || !lastRaKey.startsWith(`${gameTitle}|`)) {
         raStartTimestamp = Date.now();
       }
 
       isRaActive = true;
-      const currentKey = `${gameTitle}|${richMsg}`;
+      const fullState = `${richMsg}${progressTag}`;
+      const currentKey = `${gameTitle}|${fullState}|${smallImageUrl || ''}`;
       if (currentKey === lastRaKey) return;
       lastRaKey = currentKey;
+
+      const assets = {
+        large_text: `${gameTitle} (${consoleName}) • ${progressLabel}`
+      };
+      if (largeImageUrl) assets.large_image = largeImageUrl;
+      if (smallImageUrl) {
+        assets.small_image = smallImageUrl;
+        assets.small_text = smallText;
+      }
 
       const activity = {
         name: 'my iPhone',
         application_id: CLIENT_ID,
         type: 0,
         details: gameTitle,
-        state: richMsg,
+        state: fullState,
         timestamps: { start: raStartTimestamp },
-        assets: {
-          large_text: `${gameTitle} (${consoleName})`
-        }
+        assets
       };
 
       sendPresence(activity);
@@ -289,7 +322,6 @@ async function syncRetroAchievements() {
     }
 
     if (isRaActive) {
-      console.log('RA session ended (inactive > 10m), clearing presence.');
       isRaActive = false;
       lastRaKey = '';
       raStartTimestamp = null;

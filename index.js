@@ -12,9 +12,7 @@ const {
   RENDER_EXTERNAL_URL,
   RA_USER,
   RA_API_KEY,
-  DISCORD_REFRESH_TOKEN,
-  RENDER_API_KEY,
-  RENDER_SERVICE_ID
+  DISCORD_REFRESH_TOKEN
 } = process.env;
 
 const REDIRECT_URI = `${RENDER_EXTERNAL_URL}/callback`;
@@ -80,40 +78,6 @@ function httpsGetJson(urlString) {
   });
 }
 
-// Save rotated/new refresh_token directly into Render Environment Variables
-async function saveRefreshTokenToRender(newRefreshToken) {
-  if (!RENDER_API_KEY || !RENDER_SERVICE_ID || !newRefreshToken) return;
-
-  try {
-    const endpoint = buildUrl('https://render.com', [
-      'v1',
-      'services',
-      RENDER_SERVICE_ID,
-      'env-vars',
-      'DISCORD_REFRESH_TOKEN'
-    ]);
-
-    const res = await fetch(endpoint, {
-      method: 'PUT',
-      headers: {
-        'Authorization': `Bearer ${RENDER_API_KEY}`,
-        'Content-Type': 'application/json',
-        'Accept': 'application/json'
-      },
-      body: JSON.stringify({ value: newRefreshToken })
-    });
-
-    if (res.ok) {
-      console.log('Saved updated DISCORD_REFRESH_TOKEN to Render.');
-    } else {
-      const errText = await res.text();
-      console.error('Failed to update Render env var:', res.status, errText);
-    }
-  } catch (err) {
-    console.error('Render API error:', err.message);
-  }
-}
-
 // Exchange a refresh_token for a new access_token on boot or token expiry
 async function refreshAccessToken() {
   if (!currentRefreshToken) return false;
@@ -142,7 +106,7 @@ async function refreshAccessToken() {
     accessToken = data.access_token;
     if (data.refresh_token && data.refresh_token !== currentRefreshToken) {
       currentRefreshToken = data.refresh_token;
-      await saveRefreshTokenToRender(currentRefreshToken);
+      console.log('Rotated DISCORD_REFRESH_TOKEN (update in Render if needed):', currentRefreshToken);
     }
 
     console.log('Successfully refreshed Discord access token.');
@@ -200,10 +164,13 @@ app.get('/callback', async (req, res) => {
 
   accessToken = data.access_token;
   currentRefreshToken = data.refresh_token;
-  await saveRefreshTokenToRender(currentRefreshToken);
   connectGateway();
 
-  res.send('<h3>Success!</h3><p>Discord Rich Presence is linked and your refresh token was automatically saved to Render.</p>');
+  res.send(`
+    <h3>Success! Discord Rich Presence is linked.</h3>
+    <p>Optional: To keep this session across restarts, copy this refresh token into Render as <code>DISCORD_REFRESH_TOKEN</code>:</p>
+    <pre style="background:#f4f4f4;padding:12px;border-radius:6px;user-select:all;">${data.refresh_token}</pre>
+  `);
 });
 
 // 4. Maintain Discord Gateway WebSocket
@@ -363,17 +330,20 @@ app.post('/start', checkAuth, (req, res) => {
 
 // 7. Endpoint triggered when closing a game on iOS
 app.post('/stop', checkAuth, (req, res) => {
-shortcutActivity = null;
-if (!isRaActive) {
-sendPresence(null);
-}
-res.json({ status: 'stopped' });
+  shortcutActivity = null;
+
+  if (!isRaActive) {
+    sendPresence(null);
+  }
+
+  res.json({ status: 'stopped' });
 });
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, async () => {
-console.log(Listening on port ${PORT});
-if (currentRefreshToken) {
-const ok = await refreshAccessToken();
-if (ok) connectGateway();
-}
+  console.log(`Listening on port ${PORT}`);
+  if (currentRefreshToken) {
+    const ok = await refreshAccessToken();
+    if (ok) connectGateway();
+  }
 });

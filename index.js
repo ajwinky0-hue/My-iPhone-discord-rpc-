@@ -1,5 +1,6 @@
 const express = require('express');
 const WebSocket = require('ws');
+const https = require('https');
 
 const app = express();
 app.use(express.json());
@@ -31,12 +32,48 @@ let isRaActive = false;
 let lastRaKey = '';
 let raStartTimestamp = null;
 
+// Helper: HTTPS GET over IPv4 (avoids Node fetch / Cloudflare IPv6 issues on Render)
+function httpsGetJson(urlString) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      urlString,
+      {
+        family: 4,
+        timeout: 10000,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; DiscordRPCBridge/1.0)',
+          'Accept': 'application/json'
+        }
+      },
+      (res) => {
+        let body = '';
+        res.on('data', (chunk) => (body += chunk));
+        res.on('end', () => {
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            return reject(new Error(`HTTP ${res.statusCode}: ${body.slice(0, 150)}`));
+          }
+          try {
+            resolve(JSON.parse(body));
+          } catch (e) {
+            reject(new Error(`Invalid JSON: ${body.slice(0, 150)}`));
+          }
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error('Request timed out after 10s'));
+    });
+    req.on('error', reject);
+  });
+}
+
 // Save rotated/new refresh_token directly into Render Environment Variables
 async function saveRefreshTokenToRender(newRefreshToken) {
   if (!RENDER_API_KEY || !RENDER_SERVICE_ID || !newRefreshToken) return;
 
   try {
-    const endpoint = ['https://render.com', 'v1', 'services', RENDER_SERVICE_ID, 'env-vars', 'DISCORD_REFRESH_TOKEN'].join('/');
+    const endpoint = `https://render.com{RENDER_SERVICE_ID}/env-vars/DISCORD_REFRESH_TOKEN`;
     const res = await fetch(endpoint, {
       method: 'PUT',
       headers: {
@@ -70,8 +107,7 @@ async function refreshAccessToken() {
       refresh_token: currentRefreshToken
     });
 
-    const tokenUrl = ['https://discord.com', 'api', 'oauth2', 'token'].join('/');
-    const tokenRes = await fetch(tokenUrl, {
+    const tokenRes = await fetch('https://discord.com', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: params
@@ -112,8 +148,7 @@ app.get('/', (req, res) => {
 app.get('/login', (req, res) => {
   const scope = encodeURIComponent('identify sdk.social_layer_presence');
   const redirect = encodeURIComponent(REDIRECT_URI);
-  const authBase = ['https://discord.com', 'oauth2', 'authorize'].join('/');
-  res.redirect(`${authBase}?client_id=${CLIENT_ID}&response_type=code&redirect_uri=${redirect}&scope=${scope}`);
+  res.redirect(`https://discord.com{CLIENT_ID}&response_type=code&redirect_uri=${redirect}&scope=${scope}`);
 });
 
 // 3. OAuth2 Callback
@@ -129,8 +164,7 @@ app.get('/callback', async (req, res) => {
     redirect_uri: REDIRECT_URI
   });
 
-  const tokenUrl = ['https://discord.com', 'api', 'oauth2', 'token'].join('/');
-  const tokenRes = await fetch(tokenUrl, {
+  const tokenRes = await fetch('https://discord.com', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: params
@@ -216,23 +250,14 @@ async function syncRetroAchievements() {
   if (!RA_USER || !RA_API_KEY) return;
 
   try {
-    const raBase = ['https://retroachievements.org', 'API', 'API_GetUserSummary.php'].join('/');
     const query = new URLSearchParams({
-      u: RA_USER,
-      y: RA_API_KEY,
+      u: RA_USER.trim(),
+      y: RA_API_KEY.trim(),
       g: '1',
       a: '0'
     });
-    const res = await fetch(`${raBase}?${query.toString()}`, {
-      headers: { 'User-Agent': 'iOS-Discord-RPC-Bridge/1.0' }
-    });
 
-    if (!res.ok) {
-      console.error('RA API HTTP Error:', res.status);
-      return;
-    }
-
-    const data = await res.json();
+    const data = await httpsGetJson(`https://retroachievements.org{query.toString()}`);
 
     if (data.Status === 'Online' && data.LastGame) {
       const gameTitle = data.LastGame.Title || 'RetroAchievements';
@@ -327,6 +352,6 @@ app.listen(PORT, async () => {
   console.log(`Listening on port ${PORT}`);
   if (currentRefreshToken) {
     const ok = await refreshAccessToken();
-    if (ok) connectGateway();
-  }
+if (ok) connectGateway();
+}
 });

@@ -29,6 +29,7 @@ let shortcutActivity = null;
 let isRaActive = false;
 let lastRaKey = '';
 let raStartTimestamp = null;
+let raPollingEnabled = false;
 
 // Helper to build full URLs safely
 function buildUrl(host, pathSegments, searchParamsObj) {
@@ -239,7 +240,7 @@ function sendPresence(activity) {
 
 // 5. RetroAchievements Poller (Runs every 30 seconds)
 async function syncRetroAchievements() {
-  if (!RA_USER || !RA_API_KEY) return;
+  if (!raPollingEnabled || !RA_USER || !RA_API_KEY) return;
 
   try {
     const raUrl = buildUrl('retroachievements.org', ['API', 'API_GetUserSummary.php'], {
@@ -383,5 +384,42 @@ app.listen(PORT, async () => {
   if (currentRefreshToken) {
     const ok = await refreshAccessToken();
     if (ok) connectGateway();
+  }
+});
+
+// 8. Endpoint triggered by Apple Shortcuts to check & prioritize RetroAchievements
+app.post('/ra', checkAuth, async (req, res) => {
+  const enabled = Boolean(req.body.enabled);
+  raPollingEnabled = enabled;
+
+  if (enabled) {
+    // Force an immediate check instead of waiting 30 seconds
+    await syncRetroAchievements();
+
+    // If RA isn't active yet (game still booting), show fallback shortcut game if provided
+    if (!isRaActive && req.body.fallbackGame) {
+      const fallback = {
+        name: 'my iPhone',
+        application_id: CLIENT_ID,
+        type: 0,
+        details: `Playing ${req.body.fallbackGame}`,
+        state: 'On iOS',
+        timestamps: { start: Date.now() }
+      };
+      if (req.body.image) {
+        fallback.assets = { large_image: req.body.image };
+      }
+      shortcutActivity = fallback;
+      sendPresence(fallback);
+    }
+
+    return res.json({ status: 'ra_enabled', isRaActive });
+  } else {
+    // Immediately clear RA state and fall back to normal shortcutActivity (or null)
+    isRaActive = false;
+    lastRaKey = '';
+    raStartTimestamp = null;
+    sendPresence(shortcutActivity);
+    return res.json({ status: 'ra_disabled' });
   }
 });

@@ -251,7 +251,14 @@ async function syncRetroAchievements() {
 
     const data = await httpsGetJson(raUrl);
 
-    if (data.Status === 'Online' && data.LastGame) {
+    // Check if LastActivity happened within the last 10 minutes (UTC)
+    const lastTimestampStr = data.LastActivity?.timestamp;
+    const lastSeenMs = lastTimestampStr
+      ? Date.parse(lastTimestampStr.replace(' ', 'T') + 'Z')
+      : 0;
+    const isRecentlyActive = (Date.now() - lastSeenMs) < 10 * 60 * 1000;
+
+    if (isRecentlyActive && data.LastGame) {
       const gameTitle = data.LastGame.Title || 'RetroAchievements';
       const richMsg = data.RichPresenceMsg || `Playing ${gameTitle}`;
       const consoleName = data.LastGame.ConsoleName || 'Retro';
@@ -282,6 +289,7 @@ async function syncRetroAchievements() {
     }
 
     if (isRaActive) {
+      console.log('RA session ended (inactive > 10m), clearing presence.');
       isRaActive = false;
       lastRaKey = '';
       raStartTimestamp = null;
@@ -291,8 +299,6 @@ async function syncRetroAchievements() {
     console.error('RA Sync Error:', err.message);
   }
 }
-
-setInterval(syncRetroAchievements, 30 * 1000);
 
 // Middleware to verify your Apple Shortcut secret
 function checkAuth(req, res, next) {

@@ -77,19 +77,21 @@ function connectGateway() {
       gatewayWs.send(JSON.stringify({
         op: 2,
         d: {
-          token: accessToken,
+          token: `Bearer ${accessToken}`,
           intents: 0,
-          properties: { os: 'iOS', browser: 'iOS-RPC', device: 'iPhone' }
+          properties: { os: 'iOS', browser: 'Discord iOS', device: 'iPhone' }
         }
       }));
     }
 
-    if (payload.t === 'READY' && currentActivity) {
-      sendPresence(currentActivity);
+    if (payload.t === 'READY') {
+      console.log('Discord Gateway READY as:', payload.d.user.username);
+      if (currentActivity) sendPresence(currentActivity);
     }
   });
 
-  gatewayWs.on('close', () => {
+  gatewayWs.on('close', (code, reason) => {
+    console.log('Gateway closed:', code, reason.toString());
     clearInterval(heartbeatTimer);
     if (accessToken) setTimeout(connectGateway, 5000);
   });
@@ -98,6 +100,7 @@ function connectGateway() {
 function sendPresence(activity) {
   currentActivity = activity;
   if (gatewayWs && gatewayWs.readyState === WebSocket.OPEN) {
+    console.log('Sending presence:', JSON.stringify(activity));
     gatewayWs.send(JSON.stringify({
       op: 3,
       d: {
@@ -107,6 +110,8 @@ function sendPresence(activity) {
         afk: false
       }
     }));
+  } else {
+    console.log('Gateway not open! State:', gatewayWs ? gatewayWs.readyState : 'null');
   }
 }
 
@@ -121,17 +126,21 @@ function checkAuth(req, res, next) {
 // 5. Endpoint triggered when opening a game on iOS
 app.post('/start', checkAuth, (req, res) => {
   const game = req.body.game || 'an iOS Game';
-  const image = req.body.image || 'game_icon';
 
-  sendPresence({
-    name: game,
+  const activity = {
+    name: 'my iPhone',
+    application_id: CLIENT_ID,
     type: 0,
     details: `Playing ${game}`,
     state: 'On iOS',
-    timestamps: { start: Date.now() },
-    assets: { large_image: image }
-  });
+    timestamps: { start: Date.now() }
+  };
 
+  if (req.body.image) {
+    activity.assets = { large_image: req.body.image };
+  }
+
+  sendPresence(activity);
   res.json({ status: 'started', game });
 });
 

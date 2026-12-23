@@ -4,7 +4,15 @@ const WebSocket = require('ws');
 const app = express();
 app.use(express.json());
 
-const { CLIENT_ID, CLIENT_SECRET, API_SECRET, RENDER_EXTERNAL_URL } = process.env;
+const {
+  CLIENT_ID,
+  CLIENT_SECRET,
+  API_SECRET,
+  RENDER_EXTERNAL_URL,
+  RA_USER,
+  RA_API_KEY
+} = process.env;
+
 const REDIRECT_URI = `${RENDER_EXTERNAL_URL}/callback`;
 
 let accessToken = null;
@@ -13,12 +21,21 @@ let heartbeatTimer = null;
 let seq = null;
 let currentActivity = null;
 
+// Track Shortcut vs. RetroAchievements state
+let shortcutActivity = null;
+let isRaActive = false;
+let lastRaKey = '';
+let raStartTimestamp = null;
+
 // 1. Health check & login link
 app.get('/', (req, res) => {
   if (!accessToken) {
     return res.send(`<h3>Not connected to Discord</h3><a href="/login">Click here to authorize Discord</a>`);
   }
-  res.send(`<h3>Connected to Discord!</h3><p>Active game: ${currentActivity ? currentActivity.details : 'None'}</p>`);
+  const activeText = currentActivity
+    ? `${currentActivity.details} (${currentActivity.state || 'Active'})`
+    : 'None';
+  res.send(`<h3>Connected to Discord!</h3><p>Active game: ${activeText}</p>`);
 });
 
 // 2. Discord OAuth2 Login
@@ -115,6 +132,66 @@ function sendPresence(activity) {
   }
 }
 
+// 5. RetroAchievements Poller (Runs every 30 seconds)
+async function syncRetroAchievements() {
+  if (!RA_USER || !RA_API_KEY) return;
+
+  try {
+    const url = `https://retroachievements.org{encodeURIComponent(RA_USER)}&y=${encodeURIComponent(RA_API_KEY)}&g=1&a=0`;
+    const res = await fetch(url);
+    if (!res.ok) return;
+
+    const data = await res.json();
+
+    if (data.Status === 'Online' && data.LastGame) {
+      const gameTitle = data.LastGame.Title || 'RetroAchievements';
+      const richMsg = data.RichPresenceMsg || `Playing ${gameTitle}`;
+      const consoleName = data.LastGame.ConsoleName || 'Retro';
+
+      // Keep original session start time while playing the same game
+      if (!isRaActive || !lastRaKey.startsWith(`${gameTitle}|`)) {
+        raStartTimestamp = Date.now();
+      }
+
+      isRaActive = true;
+      const currentKey = `${gameTitle}|${richMsg}`;
+      if (currentKey === lastRaKey) return;
+      lastRaKey = currentKey;
+
+      // Sanitize console name to match optional Discord Developer Portal art asset keys (e.g., "gba", "snes")
+      const assetKey = consoleName.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+      const activity = {
+        name: 'my iPhone',
+        application_id: CLIENT_ID,
+        type: 0,
+        details: gameTitle,
+        state: richMsg,
+        timestamps: { start: raStartTimestamp },
+        assets: {
+          large_image: assetKey,
+          large_text: `${gameTitle} (${consoleName})`
+        }
+      };
+
+      sendPresence(activity);
+      return;
+    }
+
+    // Session ended on RetroAchievements -> restore Shortcut activity or clear
+    if (isRaActive) {
+      isRaActive = false;
+      lastRaKey = '';
+      raStartTimestamp = null;
+      sendPresence(shortcutActivity);
+    }
+  } catch (err) {
+    console.error('RA Sync Error:', err.message);
+  }
+}
+
+setInterval(syncRetroAchievements, 30 * 1000);
+
 // Middleware to verify your Apple Shortcut secret
 function checkAuth(req, res, next) {
   if (req.headers.authorization !== API_SECRET) {
@@ -123,7 +200,7 @@ function checkAuth(req, res, next) {
   next();
 }
 
-// 5. Endpoint triggered when opening a game on iOS
+// 6. Endpoint triggered when opening a game on iOS
 app.post('/start', checkAuth, (req, res) => {
   const game = req.body.game || 'an iOS Game';
 
@@ -140,13 +217,24 @@ app.post('/start', checkAuth, (req, res) => {
     activity.assets = { large_image: req.body.image };
   }
 
-  sendPresence(activity);
+  shortcutActivity = activity;
+
+  // Only push immediately if RetroAchievements isn't currently active
+  if (!isRaActive) {
+    sendPresence(activity);
+  }
+
   res.json({ status: 'started', game });
 });
 
-// 6. Endpoint triggered when closing a game on iOS
+// 7. Endpoint triggered when closing a game on iOS
 app.post('/stop', checkAuth, (req, res) => {
-  sendPresence(null);
+  shortcutActivity = null;
+
+  if (!isRaActive) {
+    sendPresence(null);
+  }
+
   res.json({ status: 'stopped' });
 });
 

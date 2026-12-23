@@ -387,16 +387,18 @@ app.listen(PORT, async () => {
   }
 });
 
-// 8. Endpoint triggered by Apple Shortcuts to check & prioritize RetroAchievements
+// 8. Endpoint to toggle (or explicitly set) RetroAchievements polling
 app.post('/ra', checkAuth, async (req, res) => {
-  const enabled = Boolean(req.body.enabled);
+  // Toggle if 'enabled' is not provided; otherwise use the explicit boolean
+  const enabled = typeof req.body.enabled === 'boolean'
+    ? req.body.enabled
+    : !raPollingEnabled;
+
   raPollingEnabled = enabled;
 
   if (enabled) {
-    // Force an immediate check instead of waiting 30 seconds
     await syncRetroAchievements();
 
-    // If RA isn't active yet (game still booting), show fallback shortcut game if provided
     if (!isRaActive && req.body.fallbackGame) {
       const fallback = {
         name: 'my iPhone',
@@ -413,13 +415,17 @@ app.post('/ra', checkAuth, async (req, res) => {
       sendPresence(fallback);
     }
 
-    return res.json({ status: 'ra_enabled', isRaActive });
+    // Re-check 10 seconds later once RetroArch finishes logging into RA
+    setTimeout(() => {
+      if (raPollingEnabled) syncRetroAchievements();
+    }, 10 * 1000);
+
+    return res.json({ status: 'ra_enabled', enabled: true, isRaActive });
   } else {
-    // Immediately clear RA state and fall back to normal shortcutActivity (or null)
     isRaActive = false;
     lastRaKey = '';
     raStartTimestamp = null;
     sendPresence(shortcutActivity);
-    return res.json({ status: 'ra_disabled' });
+    return res.json({ status: 'ra_disabled', enabled: false });
   }
 });

@@ -25,7 +25,9 @@ app.get('/', (req, res) => {
 app.get('/login', (req, res) => {
   const scope = encodeURIComponent('identify sdk.social_layer_presence');
   const redirect = encodeURIComponent(REDIRECT_URI);
-  res.redirect(`https://discord.com{CLIENT_ID}&response_type=code&redirect_uri=${redirect}&scope=${scope}`);
+  const path = ['https://discord.com', 'oauth2', 'authorize'].join('/');
+  res.redirect(`${path}?client_id=${CLIENT_ID}&response_type=code&redirect_uri=${redirect}&scope=${scope}`);
+});
 
 // 3. OAuth2 Callback
 app.get('/callback', async (req, res) => {
@@ -40,8 +42,8 @@ app.get('/callback', async (req, res) => {
     redirect_uri: REDIRECT_URI
   });
 
-  const tokenRes = await fetch('https://discord.com', {
-
+  const tokenUrl = ['https://discord.com', 'api', 'oauth2', 'token'].join('/');
+  const tokenRes = await fetch(tokenUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: params
@@ -64,7 +66,6 @@ function connectGateway() {
     const payload = JSON.parse(raw);
     if (payload.s) seq = payload.s;
 
-    // OP 10: Hello -> Start Heartbeat & Identify
     if (payload.op === 10) {
       clearInterval(heartbeatTimer);
       heartbeatTimer = setInterval(() => {
@@ -83,7 +84,6 @@ function connectGateway() {
       }));
     }
 
-    // Re-apply active game if reconnected
     if (payload.t === 'READY' && currentActivity) {
       sendPresence(currentActivity);
     }
@@ -125,7 +125,7 @@ app.post('/start', checkAuth, (req, res) => {
 
   sendPresence({
     name: game,
-    type: 0, // 0 = Playing
+    type: 0,
     details: `Playing ${game}`,
     state: 'On iOS',
     timestamps: { start: Date.now() },

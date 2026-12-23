@@ -32,7 +32,19 @@ let isRaActive = false;
 let lastRaKey = '';
 let raStartTimestamp = null;
 
-// Helper: HTTPS GET over IPv4 (avoids Node fetch / Cloudflare IPv6 issues on Render)
+// Helper to build full URLs safely
+function buildUrl(host, pathSegments, searchParamsObj) {
+  const url = new URL(`https://${host}`);
+  url.pathname = '/' + pathSegments.join('/');
+  if (searchParamsObj) {
+    Object.entries(searchParamsObj).forEach(([k, v]) => {
+      url.searchParams.set(k, v);
+    });
+  }
+  return url.toString();
+}
+
+// Helper: HTTPS GET over IPv4
 function httpsGetJson(urlString) {
   return new Promise((resolve, reject) => {
     const req = https.get(
@@ -73,7 +85,14 @@ async function saveRefreshTokenToRender(newRefreshToken) {
   if (!RENDER_API_KEY || !RENDER_SERVICE_ID || !newRefreshToken) return;
 
   try {
-    const endpoint = `https://render.com{RENDER_SERVICE_ID}/env-vars/DISCORD_REFRESH_TOKEN`;
+    const endpoint = buildUrl('https://render.com', [
+      'v1',
+      'services',
+      RENDER_SERVICE_ID,
+      'env-vars',
+      'DISCORD_REFRESH_TOKEN'
+    ]);
+
     const res = await fetch(endpoint, {
       method: 'PUT',
       headers: {
@@ -107,7 +126,8 @@ async function refreshAccessToken() {
       refresh_token: currentRefreshToken
     });
 
-    const tokenRes = await fetch('https://discord.com', {
+    const tokenUrl = buildUrl('discord.com', ['api', 'oauth2', 'token']);
+    const tokenRes = await fetch(tokenUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: params
@@ -146,9 +166,13 @@ app.get('/', (req, res) => {
 
 // 2. Discord OAuth2 Login
 app.get('/login', (req, res) => {
-  const scope = encodeURIComponent('identify sdk.social_layer_presence');
-  const redirect = encodeURIComponent(REDIRECT_URI);
-  res.redirect(`https://discord.com{CLIENT_ID}&response_type=code&redirect_uri=${redirect}&scope=${scope}`);
+  const authUrl = buildUrl('discord.com', ['oauth2', 'authorize'], {
+    client_id: CLIENT_ID,
+    response_type: 'code',
+    redirect_uri: REDIRECT_URI,
+    scope: 'identify sdk.social_layer_presence'
+  });
+  res.redirect(authUrl);
 });
 
 // 3. OAuth2 Callback
@@ -164,7 +188,8 @@ app.get('/callback', async (req, res) => {
     redirect_uri: REDIRECT_URI
   });
 
-  const tokenRes = await fetch('https://discord.com', {
+  const tokenUrl = buildUrl('discord.com', ['api', 'oauth2', 'token']);
+  const tokenRes = await fetch(tokenUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: params
@@ -250,14 +275,14 @@ async function syncRetroAchievements() {
   if (!RA_USER || !RA_API_KEY) return;
 
   try {
-    const query = new URLSearchParams({
+    const raUrl = buildUrl('retroachievements.org', ['API', 'API_GetUserSummary.php'], {
       u: RA_USER.trim(),
       y: RA_API_KEY.trim(),
       g: '1',
       a: '0'
     });
 
-    const data = await httpsGetJson(`https://retroachievements.org{query.toString()}`);
+    const data = await httpsGetJson(raUrl);
 
     if (data.Status === 'Online' && data.LastGame) {
       const gameTitle = data.LastGame.Title || 'RetroAchievements';
@@ -338,20 +363,17 @@ app.post('/start', checkAuth, (req, res) => {
 
 // 7. Endpoint triggered when closing a game on iOS
 app.post('/stop', checkAuth, (req, res) => {
-  shortcutActivity = null;
-
-  if (!isRaActive) {
-    sendPresence(null);
-  }
-
-  res.json({ status: 'stopped' });
+shortcutActivity = null;
+if (!isRaActive) {
+sendPresence(null);
+}
+res.json({ status: 'stopped' });
 });
-
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, async () => {
-  console.log(`Listening on port ${PORT}`);
-  if (currentRefreshToken) {
-    const ok = await refreshAccessToken();
+console.log(Listening on port ${PORT});
+if (currentRefreshToken) {
+const ok = await refreshAccessToken();
 if (ok) connectGateway();
 }
 });

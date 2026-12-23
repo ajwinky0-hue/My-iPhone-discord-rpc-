@@ -10,14 +10,12 @@ const {
   API_SECRET,
   RENDER_EXTERNAL_URL,
   RA_USER,
-  RA_API_KEY,
-  DISCORD_REFRESH_TOKEN
+  RA_API_KEY
 } = process.env;
 
 const REDIRECT_URI = `${RENDER_EXTERNAL_URL}/callback`;
 
 let accessToken = null;
-let currentRefreshToken = DISCORD_REFRESH_TOKEN || null;
 let gatewayWs = null;
 let heartbeatTimer = null;
 let seq = null;
@@ -28,44 +26,6 @@ let shortcutActivity = null;
 let isRaActive = false;
 let lastRaKey = '';
 let raStartTimestamp = null;
-
-// Exchange a refresh_token for a new access_token on boot or token expiry
-async function refreshAccessToken() {
-  if (!currentRefreshToken) return false;
-
-  try {
-    const params = new URLSearchParams({
-      client_id: CLIENT_ID,
-      client_secret: CLIENT_SECRET,
-      grant_type: 'refresh_token',
-      refresh_token: currentRefreshToken
-    });
-
-    const tokenRes = await fetch('https://discord.com', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: params
-    });
-
-    const data = await tokenRes.json();
-    if (!data.access_token) {
-      console.error('Failed to refresh Discord token:', data);
-      return false;
-    }
-
-    accessToken = data.access_token;
-    if (data.refresh_token && data.refresh_token !== currentRefreshToken) {
-      currentRefreshToken = data.refresh_token;
-      console.log('Rotated DISCORD_REFRESH_TOKEN (update in Render if needed):', currentRefreshToken);
-    }
-
-    console.log('Successfully refreshed Discord access token.');
-    return true;
-  } catch (err) {
-    console.error('Token refresh error:', err.message);
-    return false;
-  }
-}
 
 // 1. Health check & login link
 app.get('/', (req, res) => {
@@ -82,7 +42,8 @@ app.get('/', (req, res) => {
 app.get('/login', (req, res) => {
   const scope = encodeURIComponent('identify sdk.social_layer_presence');
   const redirect = encodeURIComponent(REDIRECT_URI);
-  res.redirect(`https://discord.com{CLIENT_ID}&response_type=code&redirect_uri=${redirect}&scope=${scope}`);
+  const path = ['https://discord.com', 'oauth2', 'authorize'].join('/');
+  res.redirect(`${path}?client_id=${CLIENT_ID}&response_type=code&redirect_uri=${redirect}&scope=${scope}`);
 });
 
 // 3. OAuth2 Callback
@@ -98,7 +59,8 @@ app.get('/callback', async (req, res) => {
     redirect_uri: REDIRECT_URI
   });
 
-  const tokenRes = await fetch('https://discord.com', {
+  const tokenUrl = ['https://discord.com', 'api', 'oauth2', 'token'].join('/');
+  const tokenRes = await fetch(tokenUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: params
@@ -108,14 +70,8 @@ app.get('/callback', async (req, res) => {
   if (!data.access_token) return res.status(400).json(data);
 
   accessToken = data.access_token;
-  currentRefreshToken = data.refresh_token;
   connectGateway();
-
-  res.send(`
-    <h3>Success! Discord Rich Presence is linked.</h3>
-    <p>To persist this across Render restarts, copy the refresh token below and add it to your Render Environment Variables as <code>DISCORD_REFRESH_TOKEN</code>:</p>
-    <pre style="background:#f4f4f4;padding:12px;border-radius:6px;user-select:all;">${data.refresh_token}</pre>
-  `);
+  res.send('<h3>Success!</h3><p>Discord Rich Presence is linked. You can close this tab and run your iOS Shortcuts.</p>');
 });
 
 // 4. Maintain Discord Gateway WebSocket
@@ -151,17 +107,10 @@ function connectGateway() {
     }
   });
 
-  gatewayWs.on('close', async (code, reason) => {
+  gatewayWs.on('close', (code, reason) => {
     console.log('Gateway closed:', code, reason.toString());
     clearInterval(heartbeatTimer);
-
-    // Code 4004 = Authentication failed (token expired) -> refresh before reconnecting
-    if (code === 4004 && currentRefreshToken) {
-      const ok = await refreshAccessToken();
-      if (ok) return connectGateway();
-    } else if (accessToken) {
-      setTimeout(connectGateway, 5000);
-    }
+    if (accessToken) setTimeout(connectGateway, 5000);
   });
 }
 
@@ -199,6 +148,7 @@ async function syncRetroAchievements() {
       const richMsg = data.RichPresenceMsg || `Playing ${gameTitle}`;
       const consoleName = data.LastGame.ConsoleName || 'Retro';
 
+      // Keep original session start time while playing the same game
       if (!isRaActive || !lastRaKey.startsWith(`${gameTitle}|`)) {
         raStartTimestamp = Date.now();
       }
@@ -208,6 +158,7 @@ async function syncRetroAchievements() {
       if (currentKey === lastRaKey) return;
       lastRaKey = currentKey;
 
+      // Sanitize console name to match optional Discord Developer Portal art asset keys (e.g., "gba", "snes")
       const assetKey = consoleName.toLowerCase().replace(/[^a-z0-9]/g, '');
 
       const activity = {
@@ -227,6 +178,7 @@ async function syncRetroAchievements() {
       return;
     }
 
+    // Session ended on RetroAchievements -> restore Shortcut activity or clear
     if (isRaActive) {
       isRaActive = false;
       lastRaKey = '';
@@ -267,6 +219,7 @@ app.post('/start', checkAuth, (req, res) => {
 
   shortcutActivity = activity;
 
+  // Only push immediately if RetroAchievements isn't currently active
   if (!isRaActive) {
     sendPresence(activity);
   }
@@ -286,10 +239,4 @@ app.post('/stop', checkAuth, (req, res) => {
 });
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, async () => {
-  console.log(`Listening on port ${PORT}`);
-  if (currentRefreshToken) {
-    const ok = await refreshAccessToken();
-    if (ok) connectGateway();
-  }
-});
+app.listen(PORT, () => console.log(`Listening on port ${PORT}`));
